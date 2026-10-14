@@ -1,6 +1,8 @@
 import json
+import shlex
 import socket
 import sys
+import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -140,6 +142,39 @@ def test_network_coming_up_late_is_retried():
 
 def test_missing_configuration_alerts():
     assert "fehlt" in watchdog.check({})
+
+
+def recording_command(target):
+    script = "import sys, pathlib; pathlib.Path(sys.argv[1]).write_text(chr(10).join(sys.argv[2:]))"
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(script)} {shlex.quote(str(target))}"
+
+
+def test_alert_command_gets_title_and_message():
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "alert.txt"
+        watchdog.alert_elsewhere(recording_command(target), "Letzter erfolgreicher Abruf vor 95 Minuten.")
+        assert target.read_text().splitlines() == ["pumpwatch sammelt nicht", "Letzter erfolgreicher Abruf vor 95 Minuten."]
+
+
+def test_broken_alert_command_does_not_raise():
+    watchdog.alert_elsewhere(f"{shlex.quote(sys.executable)} -c 'import sys; sys.exit(3)'", "x")
+    watchdog.alert_elsewhere("/nonexistent/alert-tool", "x")
+    watchdog.alert_elsewhere("unbalanced 'quote", "x")
+
+
+def test_problem_and_test_alert_reach_the_alert_command():
+    originals = watchdog.load_env, watchdog.notify
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "alert.txt"
+        watchdog.load_env = lambda: {"PUMPWATCH_ALERT_COMMAND": recording_command(target)}
+        watchdog.notify = lambda message: None
+        try:
+            assert watchdog.main([]) == 1
+            assert "fehlt" in target.read_text()
+            assert watchdog.main(["--test-alert"]) == 1
+            assert target.read_text().splitlines()[1] == watchdog.TEST_ALERT
+        finally:
+            watchdog.load_env, watchdog.notify = originals
 
 
 if __name__ == "__main__":

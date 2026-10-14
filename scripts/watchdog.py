@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -14,6 +15,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STALE_AFTER_MINUTES = 30
 FETCH_ATTEMPTS = 4
 RETRY_DELAY_SECONDS = 30
+ALERT_TITLE = "pumpwatch sammelt nicht"
+TEST_ALERT = "Testalarm. So sieht es aus, wenn die Sammlung stockt."
 
 
 def load_env() -> dict[str, str]:
@@ -107,20 +110,37 @@ def check(env: dict[str, str]) -> str | None:
 def notify(message: str) -> None:
     subprocess.run(
         ["osascript", "-e", "on run argv", "-e",
-         'display notification (item 1 of argv) with title "pumpwatch sammelt nicht"', "-e", "end run", message],
+         "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", ALERT_TITLE, message],
         check=False,
     )
 
 
-def main() -> int:
-    problem = check(load_env())
+def alert_elsewhere(command: str, message: str) -> None:
+    """A Mac banner is muted by Focus and a locked screen, so alerts can also go to a phone."""
+    try:
+        result = subprocess.run([*shlex.split(command), ALERT_TITLE, message],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        log(f"alert command failed ({exc})")
+        return
+    if result.returncode != 0:
+        log(f"alert command exited with {result.returncode}: {(result.stderr or result.stdout).strip()[:200]}")
+    else:
+        log(f"alert forwarded: {result.stdout.strip()[:200]}")
+
+
+def main(argv: list[str]) -> int:
+    env = load_env()
+    problem = TEST_ALERT if "--test-alert" in argv else check(env)
     if problem is None:
         return 0
     log(f"PROBLEM {problem}")
     if sys.platform == "darwin":
         notify(problem)
+    if env.get("PUMPWATCH_ALERT_COMMAND"):
+        alert_elsewhere(env["PUMPWATCH_ALERT_COMMAND"], problem)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

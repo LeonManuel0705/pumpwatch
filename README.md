@@ -149,6 +149,12 @@ Supabase answers with an error. Right after wake the network is often still down
 connection errors are retried, and a Mac that is simply offline writes a log line
 instead of raising a false alarm. Its log is in `~/Library/Logs/pumpwatch-watchdog.log`.
 
+A Mac banner is easy to miss: macOS files it silently while a Focus mode is on or the screen
+is locked. `PUMPWATCH_ALERT_COMMAND` in `.env` therefore names an optional second channel,
+any command that takes a title and a message as its last two arguments and sends them to
+a phone. `python3 scripts/watchdog.py --test-alert` sends a test alarm through every
+channel.
+
 Two things keep this inside the free tier:
 
 - **`net._http_response` is kept small.** pg_net stores every reply and expires it after
