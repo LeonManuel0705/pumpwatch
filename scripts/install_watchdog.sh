@@ -20,6 +20,8 @@ cat > "$plist" <<EOF
     </array>
     <key>WorkingDirectory</key>
     <string>$root</string>
+    <key>RunAtLoad</key>
+    <true/>
     <key>StartCalendarInterval</key>
     <array>
         <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>17</integer></dict>
@@ -35,4 +37,4 @@ EOF
 
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist"
-echo "watchdog installed, it checks twice a day and on the next wake after a missed slot"
+echo "watchdog installed, it checks at login, twice a day, and on the next wake after a missed slot"

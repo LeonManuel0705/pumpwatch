@@ -94,6 +94,7 @@ interval in seconds (floored at 300, see above). Copy `regions.json.example` to
 ```bash
 python3 scripts/test_collector.py             # collector tests, no network needed
 python3 scripts/test_dump_import.py           # importer tests, no archive needed
+python3 scripts/test_watchdog.py              # watchdog tests, no Supabase needed
 python3 scripts/stats.py                      # rows collected, coverage, top brands
 ```
 
@@ -123,8 +124,8 @@ a home router is unreachable, a Supabase table is not.
 
 `pg_cron` fires `collect_prices()` every five minutes. Because `pg_net` is asynchronous,
 each run first ingests the response to the *previous* request and then issues the next
-one. Every row is dated to the moment that response arrived, not to the run that
-processed it, so the five minute delay never reaches the data. The run is built so that
+one. Every row is dated to the request, using the timestamp pg_net puts on its response
+row, not to the run that processed it, so the five minute delay never reaches the data. The run is built so that
 no single bad reply can stop it: an HTML error page, an HTTP error, a timeout or a lost
 response each become a row in `poll_log`, and the next request goes out regardless. A
 spacing guard refuses to send a second request within four minutes of the last, so a
@@ -141,9 +142,12 @@ stations, prices and the health view, nothing else.
 
 **Free projects pause after a week without user activity**, and whether pg_cron's own
 traffic counts is not documented. A paused project stops collecting silently. The
-watchdog closes that gap: twice a day it reads `collector_health` through the REST API,
-which is real user traffic, and posts a macOS notification if the last successful poll
-is more than 30 minutes old. Its log is in `~/Library/Logs/pumpwatch-watchdog.log`.
+watchdog closes that gap: at login, twice a day, and on the first wake after a missed
+slot, it reads `collector_health` through the REST API, which is real user traffic, and
+posts a macOS notification if the last successful poll is more than 30 minutes old or
+Supabase answers with an error. Right after wake the network is often still down, so
+connection errors are retried, and a Mac that is simply offline writes a log line
+instead of raising a false alarm. Its log is in `~/Library/Logs/pumpwatch-watchdog.log`.
 
 Two things keep this inside the free tier:
 
