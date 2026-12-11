@@ -19,7 +19,7 @@ if [[ "$SUPABASE_DB_URL" == *"[YOUR-PASSWORD]"* ]]; then
     SUPABASE_DB_URL="${SUPABASE_DB_URL/\[YOUR-PASSWORD\]/$SUPABASE_DB_PASSWORD}"
 fi
 
-for step in 000_extensions 001_schema 002_ingest 003_collector 004_schedule; do
+for step in 000_extensions 001_schema 002_ingest 003_collector 004_schedule 005_caps 006_caps_schedule; do
     echo "applying $step"
     psql "$SUPABASE_DB_URL" -X -q -v ON_ERROR_STOP=1 -f "$root/supabase/$step.sql" -o /dev/null
 done

@@ -4,7 +4,7 @@ import socket
 import sys
 import tempfile
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import URLError
@@ -14,9 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import watchdog
 
 watchdog.RETRY_DELAY_SECONDS = 0
+BEFORE_CAP = date(2026, 12, 1)
+DURING_CAP = date(2027, 2, 1)
+watchdog.today = lambda: BEFORE_CAP
 
 HEALTHY = {"polls_last_hour": 12, "changes_24h": 340, "failures_24h": 0,
            "price_table_size": "96 kB", "last_error": None}
+CAPS_SAVED = {"active_sources": 1, "last_error": None, "versions": 3}
 
 
 def minutes_ago(minutes):
@@ -24,14 +28,17 @@ def minutes_ago(minutes):
 
 
 class FakeSupabase:
-    def __init__(self, status=200, row=None):
-        self.status, self.row, self.headers = status, row, None
+    def __init__(self, status=200, row=None, cap_row=None):
+        self.status, self.row, self.cap_row, self.headers, self.paths = status, row, cap_row, None, []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 outer.headers = dict(self.headers)
-                body = json.dumps([outer.row] if outer.status == 200 else {"message": "paused"}).encode()
+                outer.paths.append(self.path)
+                row = outer.cap_row if "/cap_health" in self.path else outer.row
+                rows = [row] if row is not None else []
+                body = json.dumps(rows if outer.status == 200 else {"message": "paused"}).encode()
                 self.send_response(outer.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -138,6 +145,76 @@ def test_network_coming_up_late_is_retried():
         assert len(calls) == 3
     finally:
         watchdog.fetch_health = original
+
+
+def hours_ago(hours):
+    return minutes_ago(hours * 60)
+
+
+def check_during_cap(fake):
+    watchdog.today = lambda: DURING_CAP
+    try:
+        return watchdog.check(fake.env)
+    finally:
+        watchdog.today = lambda: BEFORE_CAP
+
+
+def test_cap_page_is_not_watched_before_the_cap():
+    fake = FakeSupabase(row=dict(HEALTHY, last_success=minutes_ago(5)))
+    try:
+        assert watchdog.check(fake.env) is None
+        assert not any("cap_health" in path for path in fake.paths)
+    finally:
+        fake.close()
+
+
+def test_saved_cap_page_is_quiet():
+    fake = FakeSupabase(row=dict(HEALTHY, last_success=minutes_ago(5)),
+                        cap_row=dict(CAPS_SAVED, last_success=hours_ago(5)))
+    try:
+        assert check_during_cap(fake) is None
+        assert any("cap_health" in path for path in fake.paths)
+    finally:
+        fake.close()
+
+
+def test_missing_cap_source_alerts():
+    fake = FakeSupabase(row=dict(HEALTHY, last_success=minutes_ago(5)),
+                        cap_row=dict(CAPS_SAVED, active_sources=0, last_success=None))
+    try:
+        problem = check_during_cap(fake)
+        assert problem and "keine Quelle" in problem
+    finally:
+        fake.close()
+
+
+def test_cap_page_never_saved_alerts():
+    fake = FakeSupabase(row=dict(HEALTHY, last_success=minutes_ago(5)),
+                        cap_row=dict(CAPS_SAVED, last_success=None, last_error="HTTP 403"))
+    try:
+        problem = check_during_cap(fake)
+        assert problem and "noch nie" in problem and "HTTP 403" in problem
+    finally:
+        fake.close()
+
+
+def test_stale_cap_page_alerts():
+    fake = FakeSupabase(row=dict(HEALTHY, last_success=minutes_ago(5)),
+                        cap_row=dict(CAPS_SAVED, last_success=hours_ago(40), last_error="request timed out"))
+    try:
+        problem = check_during_cap(fake)
+        assert problem and "seit 40 Stunden" in problem and "timed out" in problem
+    finally:
+        fake.close()
+
+
+def test_missing_cap_view_alerts():
+    fake = FakeSupabase(row=dict(HEALTHY, last_success=minutes_ago(5)))
+    try:
+        problem = check_during_cap(fake)
+        assert problem and "Deckel-Sicherung" in problem
+    finally:
+        fake.close()
 
 
 def test_missing_configuration_alerts():

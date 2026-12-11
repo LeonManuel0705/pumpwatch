@@ -120,7 +120,9 @@ a home router is unreachable, a Supabase table is not.
 | `supabase/001_schema.sql` | tables, indexes, row level security |
 | `supabase/002_ingest.sql` | JSON parsing, change detection, the health view |
 | `supabase/003_collector.sql` | pg_net request cycle, response pruning |
-| `supabase/004_schedule.sql` | the API key and the two cron jobs |
+| `supabase/004_schedule.sql` | the API key and the collector's cron jobs |
+| `supabase/005_caps.sql` | raw snapshots of the official price cap page |
+| `supabase/006_caps_schedule.sql` | the cron jobs for those snapshots |
 
 `pg_cron` fires `collect_prices()` every five minutes. Because `pg_net` is asynchronous,
 each run first ingests the response to the *previous* request and then issues the next
@@ -176,6 +178,29 @@ polls in the past hour, recent failures and the table size in one row.
 
 **Only one collector may run at a time.** Running the Python daemon and the Supabase job
 together doubles the request rate against one key.
+
+### Recording the price cap
+
+From January 2027 the 12 o'clock rule gives way to a price cap: on every working day the
+Markttransparenzstelle publishes maximum prices for E5, E10 and diesel on the Bundeskartellamt
+website by 16:00, valid from 12:00 the next day. The station prices alone cannot show whether
+the cap binds, whether prices bunch just under it, or what the wholesale price was, since
+the cap is computed from it. So the official page is kept as well.
+
+The page's address and format were unknown when this was written, so nothing is parsed
+yet. `fetch_cap_sources()` requests every URL in `cap_sources` three times a day and
+`ingest_cap_snapshots()` stores the raw body in `cap_snapshots`, but only when it differs
+from the last stored body; unchanged fetches keep just a hash. Parsing can then happen
+afterwards, against every version the page ever had. To start recording:
+
+```sql
+insert into cap_sources (url, note) values ('https://www.bundeskartellamt.de/...', 'cap page');
+```
+
+If the page loads its figures by script, register the address the figures come from, not
+the page. A PDF cannot be stored this way. The watchdog reads `cap_health` from 4 January
+to 31 March 2027 and alerts if no source is registered or no good copy is younger than
+30 hours. When the cap is extended, move `CAP_WATCH_UNTIL` in `scripts/watchdog.py`.
 
 ## Running it permanently
 

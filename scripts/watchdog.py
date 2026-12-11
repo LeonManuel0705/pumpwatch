@@ -8,7 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +17,9 @@ FETCH_ATTEMPTS = 4
 RETRY_DELAY_SECONDS = 30
 ALERT_TITLE = "pumpwatch sammelt nicht"
 TEST_ALERT = "Testalarm. So sieht es aus, wenn die Sammlung stockt."
+CAP_WATCH_FROM = date(2027, 1, 4)
+CAP_WATCH_UNTIL = date(2027, 3, 31)
+CAP_STALE_AFTER_HOURS = 30
 
 
 def load_env() -> dict[str, str]:
@@ -35,16 +38,20 @@ def parse_timestamp(raw: str) -> datetime:
     return datetime.fromisoformat(re.sub(r"\.\d+", "", raw))
 
 
-def fetch_health(url: str, key: str) -> dict:
+def fetch_view(url: str, key: str, view: str) -> dict:
     headers = {"apikey": key, "Accept": "application/json"}
     if not key.startswith("sb_"):
         headers["Authorization"] = f"Bearer {key}"
-    request = urllib.request.Request(f"{url.rstrip('/')}/rest/v1/collector_health?select=*", headers=headers)
+    request = urllib.request.Request(f"{url.rstrip('/')}/rest/v1/{view}?select=*", headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         rows = json.loads(response.read().decode("utf-8"))
     if not rows:
-        raise RuntimeError("collector_health returned no row")
+        raise RuntimeError(f"{view} returned no row")
     return rows[0]
+
+
+def fetch_health(url: str, key: str) -> dict:
+    return fetch_view(url, key, "collector_health")
 
 
 def fetch_with_retry(url: str, key: str) -> dict:
@@ -67,6 +74,27 @@ def internet_reachable() -> bool:
         return True
     except OSError:
         return False
+
+
+def today() -> date:
+    return date.today()
+
+
+def check_caps(url: str, key: str) -> tuple[str | None, str]:
+    try:
+        caps = fetch_view(url, key, "cap_health")
+    except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+        log(f"cap health unreadable ({exc})")
+        return "Der Stand der Deckel-Sicherung ist nicht abrufbar. Im Dashboard nachsehen.", ""
+    if not caps.get("active_sources"):
+        return "Der Spritpreisdeckel wird nicht gesichert, weil keine Quelle eingetragen ist.", ""
+    last_error = caps.get("last_error") or "keiner"
+    if not caps.get("last_success"):
+        return f"Der Spritpreisdeckel wurde noch nie gesichert. Letzter Fehler: {last_error}", ""
+    hours = (datetime.now(timezone.utc) - parse_timestamp(caps["last_success"])).total_seconds() / 3600
+    if hours > CAP_STALE_AFTER_HOURS:
+        return f"Der Spritpreisdeckel wurde seit {hours:.0f} Stunden nicht gesichert. Letzter Fehler: {last_error}", ""
+    return None, f", cap page {hours:.0f} h ago"
 
 
 def log(message: str) -> None:
@@ -99,10 +127,16 @@ def check(env: dict[str, str]) -> str | None:
     if minutes > STALE_AFTER_MINUTES:
         return f"Letzter erfolgreicher Abruf vor {minutes:.0f} Minuten. Letzter Fehler: {health.get('last_error') or 'keiner'}"
 
+    cap_note = ""
+    if CAP_WATCH_FROM <= today() <= CAP_WATCH_UNTIL:
+        problem, cap_note = check_caps(url, key)
+        if problem:
+            return problem
+
     log(
         f"ok, last success {minutes:.0f} min ago, "
         f"{health.get('polls_last_hour')} polls in the last hour, {health.get('changes_24h')} changes in 24 h, "
-        f"{health.get('failures_24h')} failures in 24 h, price table {health.get('price_table_size')}"
+        f"{health.get('failures_24h')} failures in 24 h, price table {health.get('price_table_size')}{cap_note}"
     )
     return None
 

@@ -23,7 +23,9 @@ run test_setup.sql
 run 001_schema.sql
 run 002_ingest.sql
 run 003_collector.sql
+run 005_caps.sql
 run test_ingest.sql
 run test_collect.sql
+run test_caps.sql
 run test_prune.sql
 echo "all SQL checks passed"
